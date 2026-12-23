@@ -1,0 +1,253 @@
+# Organization: zhanggaoming
+# =========================
+# 配置（通过环境变量选择架构）
+# =========================
+x-common-env: &common-env
+  TZ: Asia/Shanghai
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  DATABASE_URL: sqlite:///./data/app.db
+  MINIO_ENDPOINT: minio:9000
+  MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+  MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+  OLLAMA_URL: http://ollama:11434/api/chat
+  MODEL: ${MODEL:-translategemma:27b}
+  TRANSLATE_ENGINE: ${TRANSLATE_ENGINE:-ollama}
+  VLLM_URL: http://vllm:8000/v1/chat/completions
+  VLLM_MODEL: ${VLLM_MODEL:-Qwen/Qwen2.5-14B-Instruct-AWQ}
+  VLLM_TIMEOUT: ${VLLM_TIMEOUT:-600}
+  TENSOR_PARALLEL_SIZE: ${TENSOR_PARALLEL_SIZE:-1}
+  VLLM_API_KEY: ${VLLM_API_KEY:-EMPTY}
+  ENVIRONMENT: ${ENVIRONMENT:-development}
+  JWT_SECRET: ${JWT_SECRET:-translator-secret-key-change-me}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin@123}
+  # 首次部署含缓存修复的版本时设为 true，启动后自动清理 Redis 缓存 + 数据库脏记忆
+  # 由 start.sh 自动管理：检测到版本升级时自动设为 true，清理完成后设为 false
+  CLEAR_CACHE_ON_START: "${CLEAR_CACHE_ON_START:-false}"
+
+networks:
+  translator:
+    driver: bridge
+
+volumes:
+  redis-data:
+  minio-data:
+  ollama-data:
+  vllm-data:
+  app-data:
+  app-logs:
+  prometheus-data:
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: always
+    environment:
+      TZ: Asia/Shanghai
+    command: >
+      redis-server
+      --save ""
+      --appendonly no
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --activedefrag yes
+      --active-defrag-threshold-lower 10
+      --active-defrag-ignore-bytes 1048576
+      --hz 50
+      --io-threads 2
+      --io-threads-do-reads yes
+      --tcp-keepalive 60
+      --timeout 0
+      --lazyfree-lazy-eviction yes
+      --lazyfree-lazy-expire yes
+      --latency-monitor-threshold 100
+    volumes:
+      - redis-data:/data
+    networks:
+      - translator
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    restart: always
+    command: server /data --console-address ":9001"
+    environment:
+      TZ: Asia/Shanghai
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+    volumes:
+      - minio-data:/data
+    networks:
+      - translator
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # Ollama（CPU/轻量GPU）
+  ollama:
+    image: ollama/ollama:latest
+    restart: always
+    profiles:
+      - ollama
+    environment:
+      - TZ=Asia/Shanghai
+      - OLLAMA_HOST=0.0.0.0
+    volumes:
+      - ./ollama-models:/root/.ollama/models
+    networks:
+      - translator
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # =========================================================================
+  # vLLM 推理服务 (需要 NVIDIA GPU + nvidia-container-toolkit)
+  #
+  # 单卡 RTX6000 24G: Qwen2.5-14B-Instruct-AWQ (4-bit, ~8GB 显存)
+  #   启动: VLLM_MODEL=Qwen/Qwen2.5-14B-Instruct-AWQ docker compose --profile vllm up -d vllm
+  #
+  # 3卡 RTX6000 24G (FP16 高精度):
+  #   启动: VLLM_MODEL=Qwen/Qwen2.5-14B-Instruct TENSOR_PARALLEL_SIZE=3 docker compose --profile vllm up -d vllm
+  #
+  # 模型首次启动自动从 HuggingFace 下载到 vllm-data 卷（~8-16GB，需等待 5-15 分钟）
+  # =========================================================================
+  vllm:
+    image: vllm/vllm-openai:latest
+    restart: always
+    profiles:
+      - vllm
+    command: >
+      --model ${VLLM_MODEL:-Qwen/Qwen2.5-14B-Instruct-AWQ}
+      --host 0.0.0.0
+      --port 8000
+      --gpu-memory-utilization ${VLLM_GPU_MEM_UTIL:-0.90}
+      --max-model-len ${VLLM_MAX_MODEL_LEN:-8192}
+      --tensor-parallel-size ${TENSOR_PARALLEL_SIZE:-1}
+      --dtype auto
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - HF_HUB_ENABLE_HF_TRANSFER=1
+    volumes:
+      - vllm-data:/root/.cache/huggingface
+    networks:
+      - translator
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 180s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  backend:
+    image: translatorv1-backend
+    build:
+      context: ./backend
+    restart: always
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      <<: *common-env
+    volumes:
+      - app-data:/app/data
+      - app-logs:/app/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /proc:/host-proc:ro
+    networks:
+      - translator
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.socket(); s.settimeout(3); s.connect(('127.0.0.1',8000)); s.close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  worker:
+    image: translatorv1-backend
+    build:
+      context: ./backend
+    command: celery -A tasks.celery_app worker --loglevel=WARNING -c ${WORKER_CONCURRENCY:-2} -Q celery,translation,translation_doc,maintenance --without-mingle --without-gossip --without-heartbeat
+    environment:
+      <<: *common-env
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      PYTHONPATH: /app
+    restart: always
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - app-data:/app/data
+      - app-logs:/app/logs
+    networks:
+      - translator
+    # Celery worker 不监听 HTTP，禁用镜像自带的 healthcheck
+    healthcheck:
+      disable: true
+
+  # Celery Beat 定时调度（单实例，负责任务清理与术语校准）
+  beat:
+    image: translatorv1-backend
+    command: celery -A tasks.celery_app beat --loglevel=INFO --schedule=/app/data/celerybeat-schedule
+    environment:
+      <<: *common-env
+    restart: always
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - app-data:/app/data
+      - app-logs:/app/logs
+    networks:
+      - translator
+    healthcheck:
+      disable: true
+
+  frontend:
+    build: ./frontend
+    restart: always
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-80}:80"
+    networks:
+      - translator
+
+  # ── Prometheus + Grafana 监控栈 ──
+  prometheus:
+    image: prom/prometheus:latest
+    restart: always
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/consoles:/etc/prometheus/consoles:ro
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=7d'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--log.level=warn'
+    ports:
+      - "${PROMETHEUS_PORT:-9091}:9090"
+    networks:
+      - translator

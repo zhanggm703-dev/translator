@@ -1,0 +1,12 @@
+node_modules
+dist
+.vite
+*.local
+.DS_Store
+.git
+.gitignore
+*.md
+.env
+.env.*
+pnpm-store
+cache

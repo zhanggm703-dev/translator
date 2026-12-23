@@ -1,0 +1,187 @@
+# Organization: zhanggaoming
+# =========================
+# WebSocket 升级映射
+# =========================
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# 按 UA 过滤访问日志：屏蔽健康探测（python-httpx 等）噪音，保留真实用户访问
+map $http_user_agent $loggable {
+    ~*python-httpx       0;
+    ~*kube-probe         0;
+    ~*ELB-HealthChecker  0;
+    ~*HealthCheck        0;
+    default              1;
+}
+
+# =========================
+# 限流（按 IP，防止单个客户端打爆后端）
+# =========================
+limit_req_zone $binary_remote_addr zone=api_limit:10m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=translate_limit:10m rate=5r/s;
+
+server {
+    listen 80;
+    server_name localhost;
+
+    # DNS 解析器（Docker 内部 DNS，解决 IP 缓存导致的 502）
+    resolver 127.0.0.11 valid=10s ipv6=off;
+
+    # =========================
+    # 全局限制
+    # =========================
+    client_max_body_size 100M;
+    client_body_timeout 600s;
+
+    # 访问日志按 UA 过滤：python-httpx 等健康探测不打日志，真实用户照常记录
+    access_log /var/log/nginx/access.log main if=$loggable;
+
+    # =========================
+    # Gzip + Brotli 压缩
+    # =========================
+    gzip on;
+    gzip_min_length 1k;
+    gzip_comp_level 5;
+    gzip_types text/plain text/css text/javascript application/javascript application/json application/xml image/svg+xml;
+    gzip_vary on;
+    gzip_proxied any;
+
+    # =========================
+    # 静态资源
+    # =========================
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location = /index.html {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+        add_header Pragma "no-cache";
+        add_header Expires "0";
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
+        # 协商缓存：chunk 文件名 hash 不一定随内容变化，用 ETag 校验保证更新必达（内网 304 极快）
+        add_header Cache-Control "no-cache";
+        access_log off;
+    }
+
+    # =========================
+    # API 代理
+    # =========================
+    location /api/ {
+        access_log off;
+
+        # 限流
+        limit_req zone=api_limit burst=50 nodelay;
+        limit_req_status 429;
+
+        proxy_pass http://backend:8000;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 300s;
+        proxy_buffering off;
+
+        location /api/health {
+            proxy_pass http://backend:8000;
+            access_log off;
+        }
+
+        # 翻译接口限流更严格
+        location /api/translate {
+            limit_req zone=translate_limit burst=10 nodelay;
+            proxy_pass http://backend:8000;
+            proxy_http_version 1.1;
+            proxy_read_timeout 600s;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header Connection "";
+        }
+
+        # 上传接口超长超时
+        location /api/upload_chunk {
+            proxy_pass http://backend:8000;
+            client_max_body_size 100M;
+            proxy_read_timeout 900s;
+            proxy_request_buffering off;
+        }
+
+        location /api/document {
+            proxy_pass http://backend:8000;
+            client_max_body_size 100M;
+            proxy_read_timeout 900s;
+        }
+    }
+
+    # =========================
+    # Prometheus /metrics (原始数据)
+    # =========================
+    location /metrics {
+        proxy_pass http://backend:8000/metrics;
+        access_log off;
+    }
+
+    # =========================
+    # Prometheus API 代理（前端查询）
+    # =========================
+    location /prometheus/ {
+        proxy_pass http://prometheus:9090/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        access_log off;
+    }
+
+    # =========================
+    # WebSocket 代理
+    # =========================
+    location /ws/ {
+        proxy_pass http://backend:8000/ws/;
+        proxy_http_version 1.1;
+        access_log off;  # P2-9: WebSocket URL 含短期票据，不记录访问日志
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # 长连接超时
+        proxy_read_timeout 1800s;
+        proxy_send_timeout 1800s;
+
+        # WebSocket ping 间隔（检测僵尸连接）
+        proxy_socket_keepalive on;
+
+        proxy_buffering off;
+    }
+
+    # =========================
+    # 安全头
+    # =========================
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-XSS-Protection "1; mode=block" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    location = /favicon.ico { return 204; }
+    location /health {
+        access_log off;
+        return 200 'ok';
+        add_header Content-Type text/plain;
+    }
+}

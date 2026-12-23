@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="30">
+<title>翻译平台监控大盘</title>
+<style>
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 1800px; margin: 0 auto; padding: 18px 22px 30px; background: #f4f6f9; color: #303133 }
+h2 { margin: 18px 0 10px; font-size: 15px; color: #1890ff; border-left: 3px solid #1890ff; padding-left: 10px }
+h3 { margin: 0 0 6px; font-size: 13px; color: #595959 }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 14px; margin-bottom: 18px }
+.card { min-height: 108px; background: #fff; border: 1px solid #e7edf4; border-radius: 10px; padding: 16px 18px 12px; box-shadow: 0 3px 12px rgba(31,56,88,0.06) }
+.card-title { font-size: 12px; color: #8c8c8c; margin-bottom: 8px }
+.card-value { font-size: 29px; font-weight: 700; line-height: 1.1 }
+.card-meta { min-height: 17px; margin-top: 10px; color: #909399; font-size: 12px }
+.trend-up { color: #f56c6c }
+.trend-down { color: #67c23a }
+.trend-flat { color: #909399 }
+.charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px }
+.graph-box { background: #fff; border: 1px solid #e7edf4; border-radius: 10px; padding: 16px 20px; box-shadow: 0 3px 12px rgba(31,56,88,0.05) }
+.chart-wrap { position: relative; width: 100%; height: 250px }
+.chart-wrap canvas { width: 100% !important; height: 100% !important }
+.ct-name { font-weight: 600; font-size: 15px; margin-bottom: 10px; color: #262626 }
+.chart-current { float: right; color: #606266; font-size: 12px; font-weight: 500 }
+.ct-name .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px }
+.dot-ok { background: #52c41a }
+.range-bar { display:flex;justify-content:space-between;align-items:center;margin-bottom:12px }
+.range-bar span { font-weight:600;font-size:14px }
+.range-bar button { padding:4px 12px;border:1px solid #d9d9d9;background:#fff;border-radius:4px;cursor:pointer;font-size:12px;margin-left:4px }
+.range-bar button.on { background:#1890ff;color:#fff;border-color:#1890ff }
+@media (max-width: 900px) { .charts { grid-template-columns: 1fr } body { padding: 12px; } }
+</style>
+</head>
+<body>
+<h2>实时概览</h2>
+<div class="cards">
+  <div class="card"><div class="card-title">CPU 使用率</div><div class="card-value" id="cpuVal" style="color:#f56c6c">-</div><div class="card-meta" id="cpuMeta">趋势读取中</div></div>
+  <div class="card"><div class="card-title">内存使用率</div><div class="card-value" id="memVal" style="color:#fa8c16">-</div><div class="card-meta" id="memMeta">趋势读取中</div></div>
+  <div class="card"><div class="card-title">磁盘使用率</div><div class="card-value" id="diskVal" style="color:#1890ff">-</div><div class="card-meta" id="diskMeta">趋势读取中</div></div>
+  <div class="card"><div class="card-title">网络 RX 速率</div><div class="card-value" id="netRxVal" style="color:#52c41a">-</div><div class="card-meta" id="netRxMeta">最近采样</div></div>
+  <div class="card"><div class="card-title">网络 TX 速率</div><div class="card-value" id="netTxVal" style="color:#f5222d">-</div><div class="card-meta" id="netTxMeta">最近采样</div></div>
+  <div class="card"><div class="card-title">引擎响应</div><div class="card-value" id="ollamaVal" style="color:#faad14">-</div><div class="card-meta" id="ollamaMeta">趋势读取中</div></div>
+  <div class="card"><div class="card-title">Redis 命中率</div><div class="card-value" id="redisVal" style="color:#eb2f96">-</div><div class="card-meta" id="redisMeta">当前命中率</div></div>
+  <div class="card"><div class="card-title">已完成任务</div><div class="card-value" id="taskVal" style="color:#722ed1">-</div><div class="card-meta" id="taskMeta">累计完成</div></div>
+</div>
+
+<h2>宿主机资源</h2>
+<div class="range-bar">
+  <span>时间范围</span>
+  <div>
+    <button data-h="0.5">30m</button>
+    <button data-h="1" class="on">1h</button>
+    <button data-h="3">3h</button>
+    <button data-h="6">6h</button>
+    <button data-h="24">24h</button>
+  </div>
+</div>
+<div class="charts">
+  <div class="graph-box"><h3>CPU 使用率 <span class="chart-current" id="cpuNow">-</span></h3><div class="chart-wrap"><canvas id="cpuChart"></canvas></div></div>
+  <div class="graph-box"><h3>内存使用率 <span class="chart-current" id="memNow">-</span></h3><div class="chart-wrap"><canvas id="memChart"></canvas></div></div>
+  <div class="graph-box"><h3>磁盘使用率 <span class="chart-current" id="diskNow">-</span></h3><div class="chart-wrap"><canvas id="diskChart"></canvas></div></div>
+  <div class="graph-box"><h3>网络速率 <span class="chart-current" id="netNow">-</span></h3><div class="chart-wrap"><canvas id="netChart"></canvas></div></div>
+  <div class="graph-box"><h3>磁盘 IO <span class="chart-current" id="ioNow">-</span></h3><div class="chart-wrap"><canvas id="ioChart"></canvas></div></div>
+  <div class="graph-box"><h3>Ollama 响应时间 <span class="chart-current" id="ollamaNow">-</span></h3><div class="chart-wrap"><canvas id="ollamaChart"></canvas></div></div>
+</div>
+
+<h2>容器概览</h2>
+<div id="containerSection"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3"></script>
+<script>
+const P=''; const CLR=['#1890ff','#52c41a','#fa8c16','#f5222d','#722ed1','#13c2c2','#eb2f96','#faad14','#2f54eb','#a0d911'];
+let H=1, charts=[];
+
+function fmtV(v){return v!=null?parseFloat(v).toFixed(1):'0'}
+async function iq(q){const r=await fetch(P+'/api/v1/query?query='+encodeURIComponent(q));return(await r.json()).data.result}
+async function rq(q,h,s){s=s||60;const e=Math.floor(Date.now()/1000),st=e-h*3600;const r=await fetch(P+`/api/v1/query_range?query=${encodeURIComponent(q)}&start=${st}&end=${e}&step=${s}`);return(await r.json()).data.result}
+function pts(r,u){if(!r||!r.values)return[];let arr=r.values.map(v=>({x:v[0]*1000,raw:parseFloat(v[1])||0}));if(u==='auto'){let m=Math.max(...arr.map(p=>p.raw),1);let d=1;if(m>=1073741824)d=1073741824;else if(m>=1048576)d=1048576;else if(m>=1024)d=1024;arr.forEach(p=>p.y=p.raw/d);arr._div=d}else{arr.forEach(p=>p.y=p.raw)}return arr}
+function autoLabel(ds){if(!ds||!ds.length||!ds[0].data||!ds[0].data._div)return'/s';let d=ds[0].data._div;if(d>=1073741824)return'GB/s';if(d>=1048576)return'MB/s';if(d>=1024)return'KB/s';return'B/s'}
+function v0(r){return r&&r[0]&&r[0].value?parseFloat(r[0].value[1])||0:0}
+function rangeValues(r){return r&&r.values?r.values.map(v=>parseFloat(v[1])||0):[]}
+function lastRange(r){const a=rangeValues(r);return a.length?a[a.length-1]:0}
+function trend(r,suffix){const a=rangeValues(r);if(a.length<2)return'<span class="trend-flat">趋势 --</span>';const d=a[a.length-1]-a[a.length-2];if(Math.abs(d)<0.05)return'<span class="trend-flat">趋势持平</span>';const n=Math.abs(d)>=10?Math.round(Math.abs(d)):Math.abs(d).toFixed(1);return `<span class="${d>0?'trend-up':'trend-down'}">${d>0?'↑':'↓'} ${n}${suffix||''}</span>`}
+function setText(id,text){const e=document.getElementById(id);if(e)e.innerHTML=text}
+function rateInfo(r){const a=pts(r,'auto');return {value:a.length?a[a.length-1].y:0,unit:autoLabel([{data:a}])}}
+function autoUnit(q){const m=q.match(/rate\((.+?)\[.+?\]\)/); if(!m)return'KB/s';const n=m[1];return n.includes('net_rx')||n.includes('net_tx')||n.includes('block_r')||n.includes('block_w')||n.includes('io_read')||n.includes('io_write')?'auto':''}
+function mk(id,ds,yl){const ctx=document.getElementById(id).getContext('2d');let yTitle=yl==='auto'?autoLabel(ds):yl;ds.forEach(d=>{d.borderWidth=2;d.pointRadius=0;d.pointHoverRadius=3;d.fill=true;d.backgroundColor=d.borderColor+'18';d.spanGaps=true});return new Chart(ctx,{type:'line',data:{datasets:ds},options:{responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:'index',intersect:false},scales:{x:{type:'time',time:{unit:'minute',displayFormats:{minute:'HH:mm'}},grid:{display:false}},y:{title:{display:true,text:yTitle},beginAtZero:true,grid:{color:'#edf1f5'},ticks:{maxTicksLimit:4}}},plugins:{legend:{position:'bottom',labels:{boxWidth:10,font:{size:10},usePointStyle:true}},tooltip:{callbacks:{label:function(ctx){let v=ctx.parsed.y;let u=yTitle;if(u==='%')return ctx.dataset.label+': '+v.toFixed(1)+'%';if(u==='s')return ctx.dataset.label+': '+v.toFixed(2)+'s';return ctx.dataset.label+': '+v.toFixed(1)+' '+u}}}}}})}
+
+// time range buttons
+document.querySelectorAll('.range-bar button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.range-bar button').forEach(x=>x.className='');
+  b.className='on'; H=parseFloat(b.dataset.h); build()
+});
+
+async function build(){
+try{
+  charts.forEach(c=>c.destroy()); charts=[];
+  const step=H<=1?15:60;
+
+  // realtime
+  const p=await Promise.all([iq('translator_system_cpu_percent'),iq('translator_system_memory_percent'),iq('translator_system_disk_percent'),iq('translator_ollama_avg_response_seconds'),iq('translator_redis_hit_rate'),iq('translator_tasks_done_total')]);
+  document.getElementById('cpuVal').textContent=fmtV(v0(p[0]))+'%';
+  document.getElementById('memVal').textContent=fmtV(v0(p[1]))+'%';
+  document.getElementById('diskVal').textContent=fmtV(v0(p[2]))+'%';
+  document.getElementById('ollamaVal').textContent=v0(p[3]).toFixed(2)+'s';
+  document.getElementById('redisVal').textContent=fmtV(v0(p[4]))+'%';
+  document.getElementById('taskVal').textContent=v0(p[5]);
+
+  // host charts
+  const d=await Promise.all([
+    rq('translator_system_cpu_percent',H,step),rq('translator_system_memory_percent',H,step),
+    rq('translator_system_disk_percent',H,step),
+    rq('rate(translator_system_net_rx_mb[2m])*1048576',H,step),rq('rate(translator_system_net_tx_mb[2m])*1048576',H,step),
+    rq('rate(translator_system_io_read_mb[2m])*1048576',H,step),rq('rate(translator_system_io_write_mb[2m])*1048576',H,step),
+    rq('translator_ollama_avg_response_seconds',H,step)
+  ]);
+  const rx=rateInfo(d[3][0]),tx=rateInfo(d[4][0]),ioR=rateInfo(d[5][0]),ioW=rateInfo(d[6][0]);
+  document.getElementById('netRxVal').textContent=rx.value.toFixed(1)+' '+rx.unit;
+  document.getElementById('netTxVal').textContent=tx.value.toFixed(1)+' '+tx.unit;
+  setText('cpuNow',lastRange(d[0][0]).toFixed(1)+'%');setText('memNow',lastRange(d[1][0]).toFixed(1)+'%');setText('diskNow',lastRange(d[2][0]).toFixed(1)+'%');setText('netNow',rx.value.toFixed(1)+' '+rx.unit+' / '+tx.value.toFixed(1)+' '+tx.unit);setText('ioNow',ioR.value.toFixed(1)+' '+ioR.unit+' / '+ioW.value.toFixed(1)+' '+ioW.unit);setText('ollamaNow',lastRange(d[7][0]).toFixed(2)+'s');
+  setText('cpuMeta',trend(d[0][0],'%'));setText('memMeta',trend(d[1][0],'%'));setText('diskMeta',trend(d[2][0],'%'));setText('netRxMeta','最近 '+rx.value.toFixed(1)+' '+rx.unit);setText('netTxMeta','最近 '+tx.value.toFixed(1)+' '+tx.unit);setText('ollamaMeta',trend(d[7][0],'s'));
+  charts.push(mk('cpuChart',[{label:'CPU %',data:pts(d[0][0]),borderColor:CLR[0],tension:0.1}],'%'));
+  charts.push(mk('memChart',[{label:'Memory %',data:pts(d[1][0]),borderColor:CLR[2],tension:0.1}],'%'));
+  charts.push(mk('diskChart',[{label:'Disk %',data:pts(d[2][0]),borderColor:CLR[3],tension:0.1}],'%'));
+  charts.push(mk('netChart',[{label:'RX',data:pts(d[3][0],'auto'),borderColor:CLR[1]},{label:'TX',data:pts(d[4][0],'auto'),borderColor:CLR[3]}],'auto'));
+  charts.push(mk('ioChart',[{label:'Read',data:pts(d[5][0],'auto'),borderColor:CLR[4]},{label:'Write',data:pts(d[6][0],'auto'),borderColor:CLR[5]}],'auto'));
+  charts.push(mk('ollamaChart',[{label:'Response (s)',data:pts(d[7][0]),borderColor:CLR[4],tension:0.1}],'s'));
+
+  // containers
+  const ctCpu=await rq('translator_container_cpu_percent',H,step);
+  const ctMem=await rq('translator_container_memory_mb',H,step);
+  const ctNetRx=await rq('rate(translator_container_net_rx_mb[2m])*1048576',H,step);
+  const ctNetTx=await rq('rate(translator_container_net_tx_mb[2m])*1048576',H,step);
+  const ctBlockR=await rq('rate(translator_container_block_r_mb[2m])*1048576',H,step);
+  const ctBlockW=await rq('rate(translator_container_block_w_mb[2m])*1048576',H,step);
+
+  const names=[...new Set([...ctCpu,...ctMem].map(r=>r.metric.container).filter(Boolean))];
+  let html='';
+  names.forEach((name,i)=>{
+    const cc=ctCpu.find(r=>r.metric.container===name), cm=ctMem.find(r=>r.metric.container===name);
+    const lastCpu=cc&&cc.values?parseFloat(cc.values[cc.values.length-1][1]).toFixed(1):'0';
+    const lastMem=cm&&cm.values?parseFloat(cm.values[cm.values.length-1][1]).toFixed(0):'0';
+    html+=`<div class="graph-box"><div class="ct-name"><span class="dot dot-ok"></span>${name} <span style="font-weight:400;font-size:12px;color:#8c8c8c">CPU ${lastCpu}% | Mem ${lastMem}MB</span></div>
+      <div class="charts">
+        <div class="graph-box"><h3>CPU %</h3><div class="chart-wrap" style="height:220px"><canvas id="ctcpu${i}"></canvas></div></div>
+        <div class="graph-box"><h3>内存 MB</h3><div class="chart-wrap" style="height:220px"><canvas id="ctmem${i}"></canvas></div></div>
+        <div class="graph-box"><h3>网络 RX/TX KB/s</h3><div class="chart-wrap" style="height:220px"><canvas id="ctnet${i}"></canvas></div></div>
+        <div class="graph-box"><h3>磁盘 R/W KB/s</h3><div class="chart-wrap" style="height:220px"><canvas id="ctio${i}"></canvas></div></div>
+      </div></div>`;
+  });
+  document.getElementById('containerSection').innerHTML=html;
+
+  names.forEach((name,i)=>{
+    const cc=ctCpu.find(r=>r.metric.container===name), cm=ctMem.find(r=>r.metric.container===name);
+    const crx=ctNetRx.find(r=>r.metric.container===name), ctx=ctNetTx.find(r=>r.metric.container===name);
+    const cbr=ctBlockR.find(r=>r.metric.container===name), cbw=ctBlockW.find(r=>r.metric.container===name);
+    charts.push(mk('ctcpu'+i,[{label:'CPU %',data:pts(cc),borderColor:CLR[0],tension:0.1}],'%'));
+    charts.push(mk('ctmem'+i,[{label:'Mem MB',data:pts(cm),borderColor:CLR[2],tension:0.1}],'MB'));
+    charts.push(mk('ctnet'+i,[{label:'RX',data:pts(crx,'auto'),borderColor:CLR[1]},{label:'TX',data:pts(ctx,'auto'),borderColor:CLR[3]}],'auto'));
+    charts.push(mk('ctio'+i,[{label:'Read',data:pts(cbr,'auto'),borderColor:CLR[4]},{label:'Write',data:pts(cbw,'auto'),borderColor:CLR[5]}],'auto'));
+  });
+
+}catch(e){document.body.innerHTML+='<div style=color:#f5222d;padding:12px;background:#fff1f0>'+e.message+'</div>'}}
+build();
+</script>
+</body>
+</html>
